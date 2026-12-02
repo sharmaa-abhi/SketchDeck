@@ -251,13 +251,13 @@ const newDrawing = (templateId = 'blank'): DrawingRecord => ({
   title: templateId === 'blank' ? 'Untitled canvas' : templates.find((item) => item.id === templateId)?.title ?? 'Untitled canvas',
   updatedAt: Date.now(),
   elements: templateElements(templateId),
-  appState: { viewBackgroundColor: '#f7f9fc', theme: 'light' },
+  appState: { viewBackgroundColor: '#f5f3ed', theme: 'light' },
   files: {},
 })
 
 function App() {
   const [path, setPath] = useState(window.location.pathname)
-  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem('sketchdeck-theme') as Theme) || 'dark')
+  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem('sketchdeck-theme') as Theme) || 'light')
 
   useEffect(() => {
     const onPopState = () => setPath(window.location.pathname)
@@ -473,8 +473,12 @@ function EditorPage({ id, theme, toggleTheme, navigate }: { id: string; theme: T
   const [notice, setNotice] = useState('')
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null)
   const saveTimer = useRef<number | undefined>(undefined)
-  const mountedRef = useRef(true)
+  const mountedRef = useRef(false)
   const pendingSave = useRef<{ elements: readonly ExcalidrawElement[]; appState: Partial<AppState>; files: BinaryFiles } | null>(null)
+  const latestDrawingRef = useRef<DrawingRecord | null>(null)
+  const latestTitleRef = useRef(title)
+  latestDrawingRef.current = drawing
+  latestTitleRef.current = title
 
   useEffect(() => {
     void getDrawing(id).then((record) => {
@@ -489,15 +493,33 @@ function EditorPage({ id, theme, toggleTheme, navigate }: { id: string; theme: T
     }).catch(() => setNotice('Could not restore this drawing.'))
   }, [id])
 
-  useEffect(() => () => {
-    mountedRef.current = false
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (saveTimer.current !== undefined) {
+        window.clearTimeout(saveTimer.current)
+        saveTimer.current = undefined
+        const queued = pendingSave.current
+        pendingSave.current = null
+        const latestDrawing = latestDrawingRef.current
+        if (queued && latestDrawing) {
+          void saveDrawing({
+            ...latestDrawing,
+            title: latestTitleRef.current,
+            updatedAt: Date.now(),
+            ...queued,
+          })
+        }
+      }
+    }
   }, [])
 
   useEffect(() => {
     apiRef.current?.updateScene({
       appState: {
         theme,
-        viewBackgroundColor: theme === 'dark' ? '#0d141c' : '#f7f9fc',
+        viewBackgroundColor: theme === 'dark' ? '#0d141c' : '#f5f3ed',
       },
       captureUpdate: 'NEVER',
     })
@@ -523,9 +545,13 @@ function EditorPage({ id, theme, toggleTheme, navigate }: { id: string; theme: T
       const nextSave = pendingSave.current
       pendingSave.current = null
       if (!nextSave) return
-      void saveDrawing({ ...drawing, title, updatedAt: Date.now(), ...nextSave }).then(() => {
-        setDrawing((current) => current ? { ...current, title, updatedAt: Date.now(), ...nextSave } : current)
-        if (mountedRef.current) setSaveState('saved')
+      const latestDrawing = latestDrawingRef.current ?? drawing
+      const latestTitle = latestTitleRef.current
+      const updatedDrawing = { ...latestDrawing, title: latestTitle, updatedAt: Date.now(), ...nextSave }
+      void saveDrawing(updatedDrawing).then(() => {
+        if (!mountedRef.current) return
+        setDrawing(updatedDrawing)
+        setSaveState('saved')
       }).catch(() => {
         if (mountedRef.current) setSaveState('error')
       })
@@ -581,12 +607,22 @@ function EditorPage({ id, theme, toggleTheme, navigate }: { id: string; theme: T
   return <div className={`editor-shell ${showChrome ? '' : 'chrome-hidden'}`} data-theme={theme}>
     <h1 className="editor-page-title">SketchDeck Drawing Editor</h1>
     {showChrome && <header className="editor-header">
-      <div className="editor-header-left"><button className="back-button" onClick={() => navigate('/')}><ArrowLeft size={17} /><span>Workspace</span></button><div className="header-divider" /><Brand compact /><div className="title-editor"><input value={title} onChange={(event) => setTitle(event.target.value)} onBlur={() => { if (!drawing) return; setSaveState('saving'); void saveDrawing({ ...drawing, title, updatedAt: Date.now() }).then(() => { setDrawing((current) => current ? { ...current, title } : current); setSaveState('saved') }).catch(() => setSaveState('error')) }} /><span className={saveState === 'error' ? 'save-status error' : 'save-status'}>{saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Save failed' : <><Check size={13} /> Saved locally</>}</span></div></div>
+      <div className="editor-header-left"><button className="back-button" onClick={() => navigate('/')}><ArrowLeft size={17} /><span>Workspace</span></button><div className="header-divider" /><Brand compact /><div className="title-editor"><input value={title} onChange={(event) => setTitle(event.target.value)} onBlur={() => {
+        if (!drawing) return
+        setSaveState('saving')
+        void saveDrawing({ ...drawing, title, updatedAt: Date.now() }).then(() => {
+          if (!mountedRef.current) return
+          setDrawing((current) => current ? { ...current, title } : current)
+          setSaveState('saved')
+        }).catch(() => {
+          if (mountedRef.current) setSaveState('error')
+        })
+      }} /><span className={saveState === 'error' ? 'save-status error' : 'save-status'}>{saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Save failed' : <><Check size={13} /> Saved locally</>}</span></div></div>
       <div className="editor-header-right"><button className="editor-action" onClick={() => setShowShortcuts(true)}><Command size={16} /><span>Shortcuts</span></button><ThemeButton theme={theme} toggleTheme={toggleTheme} /><button className={`inspector-toggle ${showInspector ? 'active' : ''}`} onClick={() => setShowInspector((value) => !value)} aria-expanded={showInspector} aria-controls="inspector-popup"><Square size={14} /><span>Inspector</span></button><button className="icon-button chrome-button" onClick={() => setShowChrome(false)} aria-label="Hide header and footer" title="Hide header and footer"><EyeOff size={16} /></button><div className="export-wrap"><button className="primary-button export-button" onClick={() => setShowExport((value) => !value)}><Download size={16} /> Export <ChevronDown size={14} /></button>{showExport && <div className="export-menu"><button onClick={() => void exportFile('png')}><FileImage size={16} /> PNG image</button><button onClick={() => void exportFile('svg')}><FileImage size={16} /> SVG vector</button><button onClick={() => void exportFile('json')}><FileJson size={16} /> Excalidraw JSON</button></div>}</div></div>
     </header>}
     <div className="editor-body">
       {!showChrome && <button className="chrome-restore" onClick={() => setShowChrome(true)} aria-label="Show header and footer" title="Show header and footer"><Eye size={16} /></button>}
-      <div className="canvas-wrap"><Excalidraw theme={theme} initialData={{ elements: drawing.elements, appState: { ...drawing.appState, theme, viewBackgroundColor: theme === 'dark' ? '#0d141c' : '#f7f9fc' } as AppState, files: drawing.files }} excalidrawAPI={(api) => { apiRef.current = api }} onChange={(elements, appState, files) => { const selectedId = Object.keys(appState.selectedElementIds ?? {})[0]; setSelectedElement(selectedId ? (elements.find((element) => element.id === selectedId) as ExcalidrawElement | undefined) ?? null : null); persist(elements as readonly ExcalidrawElement[], appState, files) }} name="SketchDeck" UIOptions={{ canvasActions: { export: false, saveToActiveFile: false, loadScene: false, clearCanvas: true, toggleTheme: false, saveAsImage: false }, tools: { image: true } }} /></div>
+      <div className="canvas-wrap"><Excalidraw theme={theme} initialData={{ elements: drawing.elements, appState: { ...drawing.appState, theme, viewBackgroundColor: theme === 'dark' ? '#0d141c' : '#f5f3ed' } as AppState, files: drawing.files }} excalidrawAPI={(api) => { apiRef.current = api }} onChange={(elements, appState, files) => { const selectedId = Object.keys(appState.selectedElementIds ?? {})[0]; setSelectedElement(selectedId ? (elements.find((element) => element.id === selectedId) as ExcalidrawElement | undefined) ?? null : null); persist(elements as readonly ExcalidrawElement[], appState, files) }} name="SketchDeck" UIOptions={{ canvasActions: { export: false, saveToActiveFile: false, loadScene: false, clearCanvas: true, toggleTheme: false, saveAsImage: false }, tools: { image: true } }} /></div>
       <div className="canvas-help">To move canvas, hold mouse wheel or spacebar while dragging, or use the hand tool.</div>
       {showInspector && <aside className="property-panel inspector-popup" id="inspector-popup"><div className="property-panel-header"><span>Inspector</span><div className="inspector-header-actions"><span className="inspector-state">{selectedElement ? 'SELECTED' : 'IDLE'}</span><button className="icon-button" onClick={() => setShowInspector(false)} aria-label="Close inspector" title="Close inspector"><X size={14} /></button></div></div>{selectedElement ? <div className="inspector-details"><div className="inspector-icon"><WandSparkles size={18} /></div><strong>{selectedElement.type.toUpperCase()}</strong><span className="inspector-id">{selectedElement.id.slice(0, 18)}…</span><div className="inspector-grid"><span>POSITION</span><b>{Math.round(selectedElement.x)}, {Math.round(selectedElement.y)}</b><span>SIZE</span><b>{Math.round(Math.abs(selectedElement.width))} × {Math.round(Math.abs(selectedElement.height))}</b><span>OPACITY</span><b>{selectedElement.opacity}%</b></div></div> : <div className="inspector-empty"><div className="inspector-icon"><WandSparkles size={18} /></div><strong>Shape styling</strong><span>Select an object to inspect its geometry and appearance.</span></div>}<div className="tips-card"><div className="tips-title"><Sparkles size={14} /> Quick tip</div><p>Double-click any shape to add a label. Hold <kbd>Space</kbd> to pan around the canvas.</p></div></aside>}
     </div>
